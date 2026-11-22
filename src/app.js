@@ -171,7 +171,7 @@ app.post('/api/order/list', asyncH(async (req, res) => {
 }));
 
 // ---------- 订单事件（监控/上报状态查看） ----------
-/** 查看已捕获的成功订单事件及上报状态（0待上报 1上报中 2上报成功 3最终失败） */
+/** 查看已捕获的成功订单事件及上报状态（0待上报 1上报中 2上报成功 3上报失败-待兜底 4终态失败-不再上报） */
 app.get('/api/order-events', (req, res) => {
   const { sellerId } = req.query;
   let rows;
@@ -189,10 +189,13 @@ app.post('/api/monitor/poll', asyncH(async (req, res) => {
   res.json({ success: true, data });
 }));
 
-/** 手动重新上报某个事件（按 id，测试/补报用） */
+/** 手动重新上报某个事件（按 id，测试/补报用；手动触发会重置累计尝试次数） */
 app.post('/api/order-events/:id/report', asyncH(async (req, res) => {
-  const ev = db.db.prepare('SELECT * FROM order_events WHERE id = ?').get(Number(req.params.id));
+  let ev = db.db.prepare('SELECT * FROM order_events WHERE id = ?').get(Number(req.params.id));
   if (!ev) return res.status(404).json({ success: false, error: '事件不存在' });
+  // 重置为待上报并清零累计尝试次数，保证手动补报不受自动重试上限约束
+  db.updateOrderEvent(ev.id, { report_status: 0, attempt_count: 0, last_error: '' });
+  ev = db.db.prepare('SELECT * FROM order_events WHERE id = ?').get(Number(req.params.id));
   const ok = await reportService.reportEvent(ev);
   res.json({ success: ok, data: { orderId: ev.order_id, ok } });
 }));

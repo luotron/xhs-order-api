@@ -7,6 +7,7 @@
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
     "test": "node test/sign.test.js",
+    "test:report": "node test/report.test.js",
     "pm2:start": "pm2 start ecosystem.config.js",
     "pm2:stop": "pm2 stop xhs-order-api",
     "pm2:restart": "pm2 restart xhs-order-api",

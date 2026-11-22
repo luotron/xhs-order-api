@@ -93,71 +93,147 @@ function logOrderTable(event, summary) {
 }
 
 /**
- * 上报一条成功订单事件。
- * 规则：失败自动重试，共 config.reportRetryTimes 次；全部失败标记为最终失败并记录错误。
- * 上报接口待定（TODO）：REPORT_URL 配置为空时仅打印日志视为成功；
- * 配置了 REPORT_URL 则 POST JSON，失败按重试规则处理。
+ * 上报一条成功订单事件（POST 到后端确认接口 /agt/order/agtXiaohongshuAffirmOrder）。
+ * 接口要求（对接文档 2026-11-22）：
+ *  - 明文 JSON，无需登录态，Content-Type application/json;charset=UTF-8
+ *  - 字段：sellerId(否) orderId(是) shopName(否) amount(是) paidTime(是) finishTime(否)
+ * 成功判定（以响应体 code 为准，不能只看 HTTP 状态）：
+ *  - code === 200           → 上报成功，标记 2，永不再上报
+ *  - code === 100043        → 后端订单已完结（已确认过），同样标记 2，不再上报
+ *  - 终态业务失败（100019/100038/100068，或 500 多条相同/差价过大/参数错误）
+ *                           → 标记 4 终态，不再重试上报
+ *  - 其余失败（网络/HTTP 5xx/100033 锁/100047 日结/500 暂无匹配订单）按瞬时失败重试；
+ *    单事件累计尝试超过 reportMaxTotalAttempts → 标记 4 终态，防止无限循环上报
  */
 async function reportEvent(event) {
+  // 超过兜底重试期限：终态失败，不再上报（防止"一直查一直报"）
+  const createdAt = Number(event.created_at) || 0;
+  if (config.reportRetryDeadlineMs > 0 && createdAt && Date.now() - createdAt > config.reportRetryDeadlineMs) {
+    db.updateOrderEvent(event.id, {
+      report_status: 4,
+      last_error: '超过上报重试期限，停止上报',
+    });
+    console.error(`[report] 超过重试期限，标记终态失败 orderId=${event.order_id}`);
+    return false;
+  }
+  // 累计尝试已达上限：终态失败，不再上报
+  if ((event.attempt_count || 0) >= config.reportMaxTotalAttempts) {
+    db.updateOrderEvent(event.id, {
+      report_status: 4,
+      last_error: `累计上报${event.attempt_count}次未成功，停止重试`,
+    });
+    console.error(`[report] 累计尝试达上限，标记终态失败 orderId=${event.order_id} attempts=${event.attempt_count}`);
+    return false;
+  }
+
   const maxAttempts = config.reportRetryTimes;
-  db.updateOrderEvent(event.id, { report_status: 1, attempt_count: 0 });
+  db.updateOrderEvent(event.id, { report_status: 1 });
 
   // 金额/快递等字段在订单详情接口才有，上报前补全（列表接口不含金额）
   const enrichedPayload = await orderMonitor.enrichEventWithDetail(event);
   const summary = buildSummary({ ...event, payload: JSON.stringify(enrichedPayload) });
   logOrderTable(event, summary);
 
+  // 按接口要求组装入参：接口文档未定义快递字段，不传
+  const reportParams = {
+    sellerId: summary.sellerId,
+    orderId: summary.orderId,
+    shopName: summary.shopName,
+    amount: summary.amountYuan === '-' ? '0.00' : summary.amountYuan, // 必填，纯数字金额字符串
+    paidTime: summary.paidTime, // 必填，yyyy-MM-dd HH:mm:ss
+  };
+  if (summary.finishTime !== '-') reportParams.finishTime = summary.finishTime; // 可选
+
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      // TODO: 上报接口待定 —— 简化后的平铺参数结构，接口定稿后按此对接
-      const reportParams = {
-        sellerId: summary.sellerId,
-        orderId: summary.orderId,
-        shopName: summary.shopName,
-        amount: summary.amountYuan,            // 实付金额（元，两位小数）
-        paidTime: summary.paidTime,            // 支付时间 YYYY-MM-DD HH:mm:ss
-        finishTime: summary.finishTime,        // 完成时间 YYYY-MM-DD HH:mm:ss
-        expressCompanyCode: summary.expressCompanyCode || undefined,
-        expressTrackingNo: summary.expressTrackingNo || undefined,
-      };
+      if (!config.reportUrl) throw new Error('上报地址未配置（REPORT_BASE_URL）');
+      // 按对接文档：明文 JSON、无登录态（接口在 SaToken freePath 白名单）
+      const resp = await axios.post(config.reportUrl, reportParams, {
+        headers: {
+          'Content-Type': 'application/json;charset=UTF-8',
+          'LOGIN-DEVICE': 'ALIPAY_MONITORING',
+          Connection: 'close',
+        },
+        timeout: 10000,
+      });
+      const body = resp.data || {};
+      const code = Number(body.code);
+      const msg = body.msg || '';
 
-      if (config.reportUrl) {
-        // TODO: 待定接口启用后走这里，超时 10s
-        await axios.post(config.reportUrl, reportParams, {
-          headers: { 'Content-Type': 'application/json;charset=utf-8' },
-          timeout: 10000,
+      if (code === 200) {
+        db.updateOrderEvent(event.id, {
+          report_status: 2,
+          attempt_count: (event.attempt_count || 0) + attempt,
+          last_error: '',
+          reported_at: Date.now(),
         });
-        console.log(`[report] 上报成功 orderId=${event.order_id} sellerId=${event.seller_id} attempt=${attempt} url=${config.reportUrl}`);
-      } else {
-        // 接口待定，暂时只打印上报参数（表格已在上方输出）
-        console.log(`[report] TODO 接口待定，模拟上报成功 orderId=${event.order_id} attempt=${attempt} params=${JSON.stringify(reportParams)}`);
+        console.log(`[report] 上报成功 orderId=${event.order_id} sellerId=${event.seller_id} attempt=${attempt} code=${code}`);
+        return true;
       }
 
-      db.updateOrderEvent(event.id, {
-        report_status: 2,
-        attempt_count: attempt,
-        last_error: '',
-        reported_at: Date.now(),
-      });
-      return true;
+      if (code === 100043) {
+        // 后端判定订单已完结（无需重复处理）：视为完成，本地标记成功，不再上报
+        db.updateOrderEvent(event.id, {
+          report_status: 2,
+          attempt_count: (event.attempt_count || 0) + attempt,
+          last_error: '',
+          reported_at: Date.now(),
+        });
+        console.log(`[report] 后端订单已完结(code=100043)，视为上报完成，不再上报 orderId=${event.order_id} msg=${msg}`);
+        return true;
+      }
+
+      if ([100019, 100038, 100068].includes(code)) {
+        // 商户订单不存在/已调账/状态异常：业务终态，重试无意义
+        db.updateOrderEvent(event.id, {
+          report_status: 4,
+          attempt_count: (event.attempt_count || 0) + attempt,
+          last_error: `${code} ${msg}`,
+        });
+        console.error(`[report] 终态业务失败，标记不再上报 orderId=${event.order_id} code=${code} msg=${msg}`);
+        return false;
+      }
+
+      if (code === 500 && !/暂无匹配订单/.test(msg)) {
+        // 多条相同/差价过大/参数错误：不会自愈，终态
+        db.updateOrderEvent(event.id, {
+          report_status: 4,
+          attempt_count: (event.attempt_count || 0) + attempt,
+          last_error: `${code} ${msg}`,
+        });
+        console.error(`[report] 终态业务失败，标记不再上报 orderId=${event.order_id} code=${code} msg=${msg}`);
+        return false;
+      }
+
+      // 其余业务码（暂无匹配订单/100033 锁/100047 日结等）按瞬时失败进入重试
+      throw new Error(`业务失败 code=${code} msg=${msg}`);
     } catch (e) {
-      const msg = e.response ? `HTTP ${e.response.status} ${e.response.statusText}` : e.message;
+      const msg = e.response
+        ? `HTTP ${e.response.status} ${typeof e.response.data === 'object' ? JSON.stringify(e.response.data) : e.response.data}`
+        : e.message;
       console.error(`[report] 上报失败 orderId=${event.order_id} attempt=${attempt}/${maxAttempts} error=${msg}`);
-      db.updateOrderEvent(event.id, { attempt_count: attempt, last_error: msg });
+      db.updateOrderEvent(event.id, { attempt_count: (event.attempt_count || 0) + attempt, last_error: msg });
       if (attempt < maxAttempts) {
         await sleep(attempt * config.reportRetryBackoffMs);
       }
     }
   }
 
-  db.updateOrderEvent(event.id, { report_status: 3, attempt_count: maxAttempts });
-  console.error(`[report] 重试${maxAttempts}次仍失败，标记最终失败 orderId=${event.order_id}`);
+  // 单轮重试耗尽：累计未超上限 → 待兜底(3)；已超上限 → 终态(4)，不再上报
+  const total = (event.attempt_count || 0) + maxAttempts;
+  if (total >= config.reportMaxTotalAttempts) {
+    db.updateOrderEvent(event.id, { report_status: 4, attempt_count: total });
+    console.error(`[report] 累计尝试达上限，标记终态失败 orderId=${event.order_id} attempts=${total}`);
+  } else {
+    db.updateOrderEvent(event.id, { report_status: 3, attempt_count: total });
+    console.error(`[report] 重试${maxAttempts}次仍失败，标记待兜底 orderId=${event.order_id} attempts=${total}`);
+  }
   return false;
 }
 
 let processing = false;
 
-/** 处理队列：待上报(0) → 上报；兜底重试最终失败(3) 的事件 */
+/** 处理队列：待上报(0) → 上报；兜底重试最终失败(3) 的事件（受累计次数上限约束） */
 async function processQueue() {
   if (processing) return;
   processing = true;
@@ -166,10 +242,13 @@ async function processQueue() {
     for (const ev of pending) {
       await reportEvent(ev);
     }
-    // 兜底：重试耗尽的事件再给一次机会（仍受每次 3 次重试约束）
-    const failed = db.listFailedOrderEvents(50);
+    // 兜底：重试耗尽的事件按冷却周期再给机会（超期限/超次数上限的会直接标记终态，不再循环上报）
+    const failed = db.listFailedOrderEvents(50, {
+      maxTotalAttempts: config.reportMaxTotalAttempts,
+      cooldownMs: config.reportRetryCooldownMs,
+    });
     for (const ev of failed) {
-      console.log(`[report] 兜底重试最终失败事件 orderId=${ev.order_id}`);
+      console.log(`[report] 兜底重试失败事件 orderId=${ev.order_id} 累计尝试=${ev.attempt_count}`);
       await reportEvent(ev);
     }
   } finally {
@@ -183,7 +262,7 @@ function startReporter() {
   setInterval(() => {
     processQueue().catch((e) => console.error('[report] 队列处理异常', e.message));
   }, Math.max(config.monitorIntervalMs, 10000));
-  console.log(`[report] 上报队列已启动，重试次数=${config.reportRetryTimes}，REPORT_URL=${config.reportUrl || '(待定，仅打印日志)'}`);
+  console.log(`[report] 上报队列已启动，REPORT_URL=${config.reportUrl || '(未配置)'}，单轮重试=${config.reportRetryTimes}次，累计上限=${config.reportMaxTotalAttempts}次，兜底冷却=${config.reportRetryCooldownMs / 1000}s，期限=${config.reportRetryDeadlineMs / 3600000}h`);
   return processQueue();
 }
 

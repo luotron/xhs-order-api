@@ -6,7 +6,7 @@
 2. 自动维护每个店铺的 accessToken / refreshToken（到期前自动刷新、调用时自动恢复）
 3. 提供「店铺ID / 店铺标识 + 订单号」查询订单状态的标准接口，以及订单列表接口
 4. 支付订单监听：每 10 秒轮询所有已授权店铺最近 30 分钟"更新"的订单（自动分页），**支付成功（paidTime>0）即触发上报**，启动时回填最近 60 分钟
-5. 支付订单上报：去重入库（sellerId+orderId 唯一），失败自动重试 3 次；上报接口待定（TODO），当前在日志打印上报参数
+5. 支付订单上报：去重入库（sellerId+orderId 唯一），失败自动重试 3 次；上报接口 `/agt/order/agtXiaohongshuAffirmOrder`（明文 JSON，按 code 判定成功，成功/终态后不再重复上报）
 6. 授权回调：控制台回调地址指向本服务 `/callback/xhs/oauth` 后，主账号授权一次即自动接收 code、换 token、持久化，全程有日志
 
 ## 快速开始
@@ -158,7 +158,7 @@ POST /api/order/list
 | `POST /api/stores/:sellerId/refresh` | 手动强制刷新某店铺 token |
 | `POST /api/token/sweep` | 立即触发一轮全部店铺 token 扫描刷新 |
 | `GET /api/stores/:sellerId/token` | 取当前有效 accessToken（供业务后端同步） |
-| `GET /api/order-events` | 查看已捕获的支付订单事件及上报状态（0待上报 1上报中 2上报成功 3最终失败） |
+| `GET /api/order-events` | 查看已捕获的支付订单事件及上报状态（0待上报 1上报中 2上报成功 3上报失败-待兜底 4终态失败-不再上报） |
 | `POST /api/monitor/poll` | 手动触发一次订单轮询（运维/测试用） |
 | `POST /api/order-events/:id/report` | 手动重新上报某个事件（测试/补报用） |
 
@@ -172,7 +172,12 @@ POST /api/order/list
 触发条件：paidTime > 0（已支付）——待付款订单不触发，一单只报一次
 去重：sellerId + orderId 唯一（order_events 表），重复轮询不会重复上报
 补全：捕获后自动调 order.getOrderDetail 补全金额/快递等字段（订单列表接口不含金额）
-上报：失败重试 3 次（间隔 2s/4s 递增）；3 次仍失败标记最终失败并定期兜底重试
+上报：POST {域名}{API前缀}/agt/order/agtXiaohongshuAffirmOrder，失败自动重试 3 次（间隔 2s/4s 递增）
+鉴权：按对接文档——接口在 SaToken freePath 白名单，无需登录态，body 明文 JSON，仅带 Content-Type
+判定：以响应体 code 为准——200 成功；100043(订单已完结) 视为完成；二者均标记成功且不再上报
+     100019/100038/100068 或 500(多条相同/差价过大/参数错误) 为终态失败，不再重试
+     其余失败(暂无匹配订单/100033锁/100047日结/网络错误) 待兜底重试（按冷却周期），
+     单事件累计尝试超过上限(默认60次)或超过期限(默认24h)后标记终态失败、不再上报——不会无限循环重复上报
 ```
 
 **日志表格**：每条支付成功订单，日志都会输出一张明细表（单号/店铺/金额/时间）：
@@ -187,7 +192,7 @@ POST /api/order/list
 [report] 快递: shentong 770360276716845 | 收件: 黑龙江省齐齐哈尔市铁锋区
 ```
 
-**上报参数结构**（简化平铺，TODO：接口待定，当前打印在日志，`REPORT_URL` 配置后自动 POST 该结构）：
+**上报参数结构**（按对接文档 `/agt/order/agtXiaohongshuAffirmOrder` 要求传参，明文 JSON，无登录态）：
 
 ```json
 {
@@ -196,22 +201,21 @@ POST /api/order/list
   "shopName": "麦麦皮皮的店",
   "amount": "199.98",
   "paidTime": "2026-11-17 21:11:07",
-  "finishTime": "2026-11-18 15:18:55",
-  "expressCompanyCode": "shentong",
-  "expressTrackingNo": "770360276716845"
+  "finishTime": "2026-11-18 15:18:55"
 }
 ```
 
-| 字段 | 说明 |
-|---|---|
-| `sellerId` | 店铺ID |
-| `orderId` | 订单号 |
-| `shopName` | 店铺名 |
-| `amount` | 实付金额（元，两位小数字符串） |
-| `paidTime` | 支付时间（`YYYY-MM-DD HH:mm:ss`） |
-| `finishTime` | 完成时间（`YYYY-MM-DD HH:mm:ss`） |
-| `expressCompanyCode` | 快递公司编码（无快递时不带该字段） |
-| `expressTrackingNo` | 快递单号（无快递时不带该字段） |
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `sellerId` | 否 | 店铺ID |
+| `orderId` | 是 | 订单号（后端匹配 `out_auth_no = 小红书订单：{orderId}`） |
+| `shopName` | 否 | 店铺名 |
+| `amount` | 是 | 实付金额（元，纯数字字符串） |
+| `paidTime` | 是 | 支付时间（`YYYY-MM-DD HH:mm:ss`） |
+| `finishTime` | 否 | 完成时间（`YYYY-MM-DD HH:mm:ss`，无则不传） |
+
+> 快递公司/单号只用于本地日志展示，接口文档未定义对应字段，POST 不携带。
+> 成功判定以响应体 `code` 为准：`200` 成功；`100043`（订单已完结）视为完成——两种都会在本地标记成功并**永不再上报**。
 
 相关配置（.env）：
 
@@ -220,9 +224,14 @@ POST /api/order/list
 | `MONITOR_INTERVAL_MS` | 10000 | 轮询间隔，每 10 秒 |
 | `MONITOR_WINDOW_MINUTES` | 30 | 每次轮询的更新时间窗口（平台上限 30 分钟） |
 | `MONITOR_BACKFILL_MINUTES` | 60 | 启动时回填最近多少分钟 |
-| `REPORT_URL` | 空 | 上报接口地址，待定；空则仅打印日志 |
-| `REPORT_RETRY_TIMES` | 3 | 上报失败重试次数 |
+| `REPORT_BASE_URL` | 空 | 上报域名（后端网关所在域名），空则视为未配置 |
+| `REPORT_API_PREFIX` | `/tx-agt-api` | 上报接口 API 前缀（网关路由前缀） |
+| `REPORT_PATH` | `/agt/order/agtXiaohongshuAffirmOrder` | 上报接口路径（相对 API 前缀） |
+| `REPORT_RETRY_TIMES` | 3 | 单轮上报失败重试次数 |
 | `REPORT_RETRY_BACKOFF_MS` | 2000 | 重试间隔基数 |
+| `REPORT_MAX_TOTAL_ATTEMPTS` | 60 | 单事件累计尝试上限（含兜底），超过标记终态失败、不再上报 |
+| `REPORT_RETRY_COOLDOWN_MS` | 300000 | 兜底重试冷却：失败事件距上次尝试不足该时长不重试 |
+| `REPORT_RETRY_DEADLINE_MS` | 86400000 | 兜底重试期限：事件创建超过该时长仍未成功 → 终态失败、不再上报 |
 
 ### 4. 店铺/应用管理
 

@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS order_events (
   order_id      TEXT NOT NULL,
   order_status  INTEGER NOT NULL DEFAULT 7,
   payload       TEXT NOT NULL DEFAULT '{}',
-  report_status INTEGER NOT NULL DEFAULT 0,  -- 0待上报 1上报中 2上报成功 3上报失败(重试耗尽)
+  report_status INTEGER NOT NULL DEFAULT 0,  -- 0待上报 1上报中 2上报成功 3上报失败(重试耗尽，待兜底) 4终态失败(业务拒绝/超上限，不再上报)
   attempt_count INTEGER NOT NULL DEFAULT 0,
   last_error    TEXT NOT NULL DEFAULT '',
   created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
@@ -170,9 +170,18 @@ function listPendingOrderEvents(limit = 100) {
   return db.prepare('SELECT * FROM order_events WHERE report_status = 0 ORDER BY id ASC LIMIT ?').all(limit);
 }
 
-/** 上报失败（重试耗尽）的事件，供定期兜底重试 */
-function listFailedOrderEvents(limit = 50) {
-  return db.prepare('SELECT * FROM order_events WHERE report_status = 3 ORDER BY id ASC LIMIT ?').all(limit);
+/**
+ * 上报失败（重试耗尽）的事件，供定期兜底重试。
+ * 过滤：累计尝试未达上限、距上次尝试已过冷却时长（避免高频重复上报）。
+ */
+function listFailedOrderEvents(limit = 50, { maxTotalAttempts = 60, cooldownMs = 300000 } = {}) {
+  return db.prepare(`
+    SELECT * FROM order_events
+    WHERE report_status = 3
+      AND attempt_count < @maxTotal
+      AND updated_at <= @noEarlierThan
+    ORDER BY id ASC LIMIT @limit
+  `).all({ limit, maxTotal: maxTotalAttempts, noEarlierThan: Date.now() - cooldownMs });
 }
 
 function updateOrderEvent(id, fields) {

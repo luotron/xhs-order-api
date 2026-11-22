@@ -45,7 +45,9 @@ async function fetchOrdersByUpdateTime(appId, sellerId, startTime, endTime) {
 /** 处理某店铺一个时间窗口：发现已支付订单 → 去重入库 → 交给上报队列（上报时补全金额等详情） */
 async function pollWindow(appId, sellerId, startTime, endTime) {
   const orders = await fetchOrdersByUpdateTime(appId, sellerId, startTime, endTime);
+  const nowMs = Date.now();
   let fresh = 0;
+  let skipped = 0;
   for (const o of orders) {
     if (!isPaid(o)) continue; // 待付款/未支付订单不触发上报
     const inserted = db.insertOrderEvent({
@@ -55,12 +57,28 @@ async function pollWindow(appId, sellerId, startTime, endTime) {
       orderStatus: o.orderStatus,
       payload: o,
     });
-    if (inserted) fresh++;
+    if (!inserted) continue;
+    // 支付时间过旧过滤：平台按"更新时间"返回订单，老订单当天有更新也会出现在窗口里；
+    // 后端按支付时间±30分钟匹配，这类订单上报必失败，直接标记终态跳过，不进上报队列
+    const paidAt = Number(o.paidTime) || 0;
+    if (paidAt && nowMs - paidAt > config.reportMaxPaidAgeMs) {
+      const ev = db.getOrderEvent(sellerId, o.orderId);
+      if (ev) {
+        db.updateOrderEvent(ev.id, {
+          report_status: 4,
+          last_error: `支付时间过旧（${Math.round((nowMs - paidAt) / 60000)}分钟前支付），超过上报时效，跳过上报`,
+        });
+      }
+      skipped++;
+      console.log(`[orderMonitor] 支付时间过旧，跳过上报 orderId=${o.orderId} paidTime=${new Date(paidAt).toLocaleString('zh-CN', { hour12: false })}`);
+    } else {
+      fresh++;
+    }
   }
-  if (fresh > 0) {
-    console.log(`[orderMonitor] 发现新支付订单 sellerId=${sellerId} 窗口内共${orders.length}条 新增${fresh}条`);
+  if (fresh > 0 || skipped > 0) {
+    console.log(`[orderMonitor] sellerId=${sellerId} 窗口内共${orders.length}条 新增支付订单${fresh}条 支付过旧跳过${skipped}条`);
   }
-  return { total: orders.length, fresh };
+  return { total: orders.length, fresh, skipped };
 }
 
 /** 为新捕获的成功订单补全订单详情（金额/快递等字段在 order.getOrderDetail 中才有） */

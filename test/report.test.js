@@ -68,14 +68,14 @@ server.listen(0, '127.0.0.1', async () => {
   // 打桩：跳过真实订单详情补全，直接用 payload 里的 detail
   orderMonitor.enrichEventWithDetail = async (ev) => JSON.parse(ev.payload || '{}');
 
-  const mkEvent = (orderId, detail = {}) => ({
+  const mkEvent = (orderId, detail = {}, paidTime = Date.now() - 60000) => ({
     sellerId: '6a8975834a2c710015a232d3',
     appId: 'app-test',
     orderId,
     orderStatus: 7,
     payload: JSON.stringify({
       orderId,
-      paidTime: Date.now() - 60000,
+      paidTime,
       finishTime: 0,
       detail: { totalPayAmount: 19998, ...detail },
     }),
@@ -151,6 +151,14 @@ server.listen(0, '127.0.0.1', async () => {
     await reportService.reportEvent(ev('HTTP404'));
     check('404 视为失败(状态3)', ev('HTTP404').report_status === 3, `status=${ev('HTTP404').report_status}`);
     check('记录 HTTP 状态错误', ev('HTTP404').last_error.includes('404'), ev('HTTP404').last_error);
+
+    // ---- 7. 支付时间过旧：直接终态跳过，不 POST ----
+    console.log('[7] 支付时间过旧直接跳过');
+    db.insertOrderEvent(mkEvent('STALE', {}, Date.now() - 3 * 3600 * 1000));
+    r = await reportService.reportEvent(ev('STALE'));
+    check('返回 false 且状态=4(终态)', r === false && ev('STALE').report_status === 4, `status=${ev('STALE').report_status}`);
+    check('未发起POST', !hits['STALE'], `hits=${hits['STALE']}`);
+    check('记录过旧原因', /支付时间过旧/.test(ev('STALE').last_error), ev('STALE').last_error);
 
     console.log(`\n结果：${pass} 通过，${fail} 失败`);
     server.close();

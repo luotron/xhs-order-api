@@ -41,4 +41,6 @@ module.exports = {
   reportRetryCooldownMs: Number(process.env.REPORT_RETRY_COOLDOWN_MS || 300000),
   // 兜底重试期限（毫秒）：事件创建超过该时长仍未成功，标记终态失败、不再上报
   reportRetryDeadlineMs: Number(process.env.REPORT_RETRY_DEADLINE_MS || 86400000),
+  // 支付时间过旧过滤（毫秒）：支付超过该时长的订单不再上报（后端按支付时间±30分钟匹配，过久必失败），默认 60 分钟
+  reportMaxPaidAgeMs: Number(process.env.REPORT_MAX_PAID_AGE_MS || 3600000),
 };

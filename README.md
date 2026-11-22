@@ -170,6 +170,8 @@ POST /api/order/list
 启动回填：最近 60 分钟的已支付订单（30 分钟切片，自动翻页）
 轮询：每 10 秒 × 所有已授权店铺 × 最近 30 分钟更新的全部订单（orderStatus=0）
 触发条件：paidTime > 0（已支付）——待付款订单不触发，一单只报一次
+支付过滤：支付超过 REPORT_MAX_PAID_AGE_MS（默认60分钟）的订单直接标记终态跳过、不上报
+         （平台按"更新时间"返回订单，老订单当天有更新也会出现在窗口里，必须过滤）
 去重：sellerId + orderId 唯一（order_events 表），重复轮询不会重复上报
 补全：捕获后自动调 order.getOrderDetail 补全金额/快递等字段（订单列表接口不含金额）
 上报：POST {域名}{API前缀}/agt/order/agtXiaohongshuAffirmOrder，失败自动重试 3 次（间隔 2s/4s 递增）
@@ -232,6 +234,7 @@ POST /api/order/list
 | `REPORT_MAX_TOTAL_ATTEMPTS` | 60 | 单事件累计尝试上限（含兜底），超过标记终态失败、不再上报 |
 | `REPORT_RETRY_COOLDOWN_MS` | 300000 | 兜底重试冷却：失败事件距上次尝试不足该时长不重试 |
 | `REPORT_RETRY_DEADLINE_MS` | 86400000 | 兜底重试期限：事件创建超过该时长仍未成功 → 终态失败、不再上报 |
+| `REPORT_MAX_PAID_AGE_MS` | 3600000 | 支付时间过旧过滤：支付超过该时长的订单不再上报（后端按支付时间±30分钟匹配，过久必失败） |
 
 ### 4. 店铺/应用管理
 

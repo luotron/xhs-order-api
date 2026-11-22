@@ -217,6 +217,7 @@ module.exports = {
   saveTestCode,
   getLatestTestCode,
   insertOrderEvent,
+  getOrderEvent,
   listPendingOrderEvents,
   listFailedOrderEvents,
   updateOrderEvent,

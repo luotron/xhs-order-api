@@ -106,6 +106,22 @@ function logOrderTable(event, summary) {
  *    单事件累计尝试超过 reportMaxTotalAttempts → 标记 4 终态，防止无限循环上报
  */
 async function reportEvent(event) {
+  // 支付时间过旧：后端按支付时间±30分钟窗口匹配，过久上报必失败，直接终态跳过、不再重试
+  let payload;
+  try {
+    payload = JSON.parse(event.payload || '{}');
+  } catch {
+    payload = {};
+  }
+  const paidAt = Number(payload.paidTime) || 0;
+  if (paidAt && config.reportMaxPaidAgeMs > 0 && Date.now() - paidAt > config.reportMaxPaidAgeMs) {
+    db.updateOrderEvent(event.id, {
+      report_status: 4,
+      last_error: `支付时间过旧（${Math.round((Date.now() - paidAt) / 60000)}分钟前支付），超过上报时效，不再上报`,
+    });
+    console.error(`[report] 支付时间过旧，标记终态跳过 orderId=${event.order_id}`);
+    return false;
+  }
   // 超过兜底重试期限：终态失败，不再上报（防止"一直查一直报"）
   const createdAt = Number(event.created_at) || 0;
   if (config.reportRetryDeadlineMs > 0 && createdAt && Date.now() - createdAt > config.reportRetryDeadlineMs) {

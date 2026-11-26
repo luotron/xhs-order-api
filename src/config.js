@@ -8,7 +8,6 @@ module.exports = {
   version: '2.0',
   tokenRefreshAheadMs: Number(process.env.TOKEN_REFRESH_AHEAD_MS || 600000),
   refreshSweepIntervalMs: Number(process.env.REFRESH_SWEEP_INTERVAL_MS || 300000),
-  defaultApp: null, // 应用不再走 env 配置，统一通过 /api/apps 接口管理
   // ---------- 成功订单监听与上报 ----------
   // 监听轮询间隔（毫秒），默认每 10 秒查一次所有店铺
   monitorIntervalMs: Number(process.env.MONITOR_INTERVAL_MS || 10000),
@@ -17,10 +16,10 @@ module.exports = {
   // 服务启动时回填的订单时长（分钟），默认最近 60 分钟
   monitorBackfillMinutes: Number(process.env.MONITOR_BACKFILL_MINUTES || 60),
   // ---------- 上报接口（后端确认订单） ----------
-  // 上报域名（后端网关所在域名）
+  // 上报域名（后端网关所在域名），唯一必填的部署级配置
   reportBaseUrl: process.env.REPORT_BASE_URL || '',
-  // 上报接口 API 前缀（网关路由前缀）
-  reportApiPrefix: process.env.REPORT_API_PREFIX || '',
+  // 上报接口 API 前缀（网关路由前缀），默认 /tx-agt-api
+  reportApiPrefix: process.env.REPORT_API_PREFIX || '/tx-agt-api',
   // 上报接口路径（相对 API 前缀）
   reportPath: process.env.REPORT_PATH || '/agt/order/agtXiaohongshuAffirmOrder',
   // 完整上报地址 = 域名 + API前缀 + 路径；域名未配置则视为未配置

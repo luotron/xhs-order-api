@@ -17,11 +17,12 @@ npm start          # http://127.0.0.1:8899
 npm test           # 校验签名算法与官方示例一致
 ```
 
-配置在 `.env`（仅服务级配置，**应用凭证不写在 env**）：
+配置在 `.env`（**仅 `REPORT_BASE_URL` 必填**，其余全部有默认值；应用凭证不写在 env）：
 
 | 变量 | 说明 |
 |---|---|
-| `XHS_GATEWAY` | 生产默认 `https://ark.xiaohongshu.com/ark/open_api/v3/common_controller` |
+| `REPORT_BASE_URL` | 必填：上报接口后端网关域名 |
+| `XHS_GATEWAY` | 可选：生产默认 `https://ark.xiaohongshu.com/ark/open_api/v3/common_controller` |
 
 应用（appId/appSecret/redirectUri）通过接口管理：`POST /api/apps` 注册、`GET /api/apps` 列表、`DELETE /api/apps/{appId}` 删除，记录持久化在 `data/xhs.db`。参见「多应用接入」一节。
 
@@ -218,22 +219,21 @@ POST /api/order/list
 > 快递公司/单号只用于本地日志展示，接口文档未定义对应字段，POST 不携带。
 > 成功判定以响应体 `code` 为准：`200` 成功；`100043`（订单已完结）视为完成——两种都会在本地标记成功并**永不再上报**。
 
-相关配置（.env）：
+相关配置（.env，**仅 `REPORT_BASE_URL` 必填**，其余都有内置默认值，需要才覆盖）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
+| `REPORT_BASE_URL` | 空 | **必填**：上报域名（后端网关所在域名），空则上报停用 |
+| `REPORT_API_PREFIX` | `/tx-agt-api` | 上报接口 API 前缀（网关路由前缀） |
+| `REPORT_PATH` | `/agt/order/agtXiaohongshuAffirmOrder` | 上报接口路径（相对 API 前缀） |
 | `MONITOR_INTERVAL_MS` | 10000 | 轮询间隔，每 10 秒 |
 | `MONITOR_WINDOW_MINUTES` | 30 | 每次轮询的更新时间窗口（平台上限 30 分钟） |
 | `MONITOR_BACKFILL_MINUTES` | 60 | 启动时回填最近多少分钟 |
-| `REPORT_BASE_URL` | 空 | 上报域名（后端网关所在域名），空则视为未配置 |
-| `REPORT_API_PREFIX` | `/tx-agt-api` | 上报接口 API 前缀（网关路由前缀） |
-| `REPORT_PATH` | `/agt/order/agtXiaohongshuAffirmOrder` | 上报接口路径（相对 API 前缀） |
-| `REPORT_RETRY_TIMES` | 3 | 单轮上报失败重试次数 |
-| `REPORT_RETRY_BACKOFF_MS` | 2000 | 重试间隔基数 |
+| `REPORT_MAX_PAID_AGE_MS` | 3600000 | 支付时间过旧过滤：支付超过该时长的订单不再上报 |
+| `REPORT_RETRY_TIMES` / `REPORT_RETRY_BACKOFF_MS` | 3 / 2000 | 单轮重试次数 / 间隔基数 |
 | `REPORT_MAX_TOTAL_ATTEMPTS` | 60 | 单事件累计尝试上限（含兜底），超过标记终态失败、不再上报 |
-| `REPORT_RETRY_COOLDOWN_MS` | 300000 | 兜底重试冷却：失败事件距上次尝试不足该时长不重试 |
-| `REPORT_RETRY_DEADLINE_MS` | 86400000 | 兜底重试期限：事件创建超过该时长仍未成功 → 终态失败、不再上报 |
-| `REPORT_MAX_PAID_AGE_MS` | 3600000 | 支付时间过旧过滤：支付超过该时长的订单不再上报（后端按支付时间±30分钟匹配，过久必失败） |
+| `REPORT_RETRY_COOLDOWN_MS` | 300000 | 兜底重试冷却 |
+| `REPORT_RETRY_DEADLINE_MS` | 86400000 | 兜底重试期限：超过仍未成功 → 终态失败、不再上报 |
 
 ### 4. 店铺/应用管理
 

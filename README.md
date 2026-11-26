@@ -252,16 +252,13 @@ POST /api/order/list
 新增一个开放平台账号的接入步骤：
 
 ```text
-① POST /api/apps  注册新应用
-   { "appId": "新账号的AppId", "appSecret": "新账号AppSecret",
-     "redirectUri": "https://你的域名/callback/xhs/oauth/新账号AppId", "name": "账号名" }
-   注意：redirectUri 必须与新账号开放平台控制台配置的授权回调地址完全一致
-
+① 注册应用（三选一，见下节）：POST /api/apps、或 .env EXTRA_APPS_JSON、或回调地址带密钥零预配置
 ② GET /api/auth-url?appId=新账号AppId
    返回授权链接，发给该账号下的店铺主账号打开点授权
 
 ③ 平台 302 回调 → GET /callback/xhs/oauth/{appId}?code=xxx
    自动换 token、登记店铺、标记已授权（沿用新账号的 AppId/Secret 签名）
+   （应用未注册时：若 EXTRA_APPS_JSON 里有则自动注册；回调地址带 appSecret 则直接自动注册）
 
 ④ 之后全自动：新账号店铺与老账号店铺一起被轮询监听、token 统一续期、支付订单统一上报
 ```

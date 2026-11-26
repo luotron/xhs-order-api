@@ -97,15 +97,20 @@ app.delete('/api/stores/:sellerId', (req, res) => {
 /**
  * 控制台配置的"应用授权回调地址"指向本服务：
  *  - 默认应用：GET /callback/xhs/oauth?code=xxx
- *  - 多应用（推荐）：GET /callback/xhs/oauth/{appId}?code=xxx（每个应用在控制台配置自己的回调地址）
+ *  - 多应用（免注册）：GET /callback/xhs/oauth/{appId}?code=xxx
+ *      appId 需已注册（POST /api/apps 或 .env EXTRA_APPS_JSON / 默认应用）；
+ *      若未注册但在 EXTRA_APPS_JSON 里，首次回调自动注册
+ *  - 多应用（零预配置）：GET /callback/xhs/oauth/{appId}/{appSecret}?code=xxx
+ *      回调地址携带密钥，首次授权自动注册应用（无需任何服务侧预配置）
  * 店铺主账号在授权页点"授权"后，平台 302 带 code 跳转过来，本接口自动完成：
  * code 换 token → 持久化（credentials 表）→ 店铺标记已授权。
  */
-async function handleOauthCallback(req, res, targetAppId) {
+async function handleOauthCallback(req, res, targetAppId, appSecretFromUrl) {
   const { code, ...restQuery } = req.query;
   console.log('[callback] 收到授权回调', JSON.stringify({
     time: new Date().toISOString(),
     appId: targetAppId,
+    withSecret: !!appSecretFromUrl,
     code: code ? `${code.slice(0, 12)}***` : undefined,
     restQuery,
   }));
@@ -113,6 +118,33 @@ async function handleOauthCallback(req, res, targetAppId) {
     console.error('[callback] 回调缺少 code，参数=', JSON.stringify(req.query));
     return res.status(400).send('缺少 code');
   }
+
+  // 应用未注册时自动注册：① 回调地址携带密钥；② EXTRA_APPS_JSON 里配置过
+  if (!db.getApp(targetAppId)) {
+    if (appSecretFromUrl) {
+      const host = req.get('host');
+      const proto = req.protocol;
+      db.upsertApp({
+        appId: targetAppId,
+        appSecret: appSecretFromUrl,
+        redirectUri: `${proto}://${host}/callback/xhs/oauth/${targetAppId}/${appSecretFromUrl}`,
+        name: `自动注册-${targetAppId.slice(0, 8)}`,
+      });
+      console.log(`[callback] 回调地址携带密钥，自动注册应用 appId=${targetAppId}`);
+    } else {
+      const envApp = config.extraApps.find((a) => a && a.appId === targetAppId);
+      if (envApp && envApp.appSecret) {
+        db.upsertApp({
+          appId: targetAppId,
+          appSecret: envApp.appSecret,
+          redirectUri: envApp.redirectUri || `${req.protocol}://${req.get('host')}/callback/xhs/oauth/${targetAppId}`,
+          name: envApp.name || targetAppId,
+        });
+        console.log(`[callback] 从 EXTRA_APPS_JSON 自动注册应用 appId=${targetAppId}`);
+      }
+    }
+  }
+
   try {
     const r = await tokenManager.exchangeCode(targetAppId, code);
     console.log('[callback] 授权成功，店铺信息=', JSON.stringify({
@@ -127,6 +159,11 @@ async function handleOauthCallback(req, res, targetAppId) {
     res.status(500).send(`换取token失败: ${e.message}`);
   }
 }
+
+// 多应用回调：回调地址携带密钥，首次授权自动注册应用（零预配置）
+app.get('/callback/xhs/oauth/:appId/:appSecret', asyncH(async (req, res) => {
+  await handleOauthCallback(req, res, String(req.params.appId), String(req.params.appSecret));
+}));
 
 // 多应用回调（路径带 appId，各应用控制台回调地址独立配置）
 app.get('/callback/xhs/oauth/:appId', asyncH(async (req, res) => {
@@ -253,6 +290,19 @@ if (config.defaultApp.appId && config.defaultApp.appSecret) {
     name: '默认应用',
   });
   console.log(`[app] 默认应用已同步: ${config.defaultApp.appId}`);
+}
+
+// 同步 .env 批量配置的额外应用（EXTRA_APPS_JSON），多应用无需逐个调 POST /api/apps
+for (const appCfg of config.extraApps) {
+  if (appCfg && appCfg.appId && appCfg.appSecret) {
+    db.upsertApp({
+      appId: appCfg.appId,
+      appSecret: appCfg.appSecret,
+      redirectUri: appCfg.redirectUri || '',
+      name: appCfg.name || '',
+    });
+    console.log(`[app] 额外应用已同步: ${appCfg.appId}`);
+  }
 }
 
 tokenManager.startScheduler();

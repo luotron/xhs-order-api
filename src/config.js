@@ -13,6 +13,18 @@ module.exports = {
     appSecret: process.env.APP_SECRET || '',
     redirectUri: process.env.APP_REDIRECT_URI || '',
   },
+  // 额外应用批量配置（多应用场景，避免逐个调 POST /api/apps）：
+  // EXTRA_APPS_JSON=[{"appId":"...","appSecret":"...","redirectUri":"...","name":"..."}]
+  get extraApps() {
+    try {
+      const raw = process.env.EXTRA_APPS_JSON;
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch (e) {
+      console.error('[config] EXTRA_APPS_JSON 解析失败:', e.message);
+      return [];
+    }
+  },
   // ---------- 成功订单监听与上报 ----------
   // 监听轮询间隔（毫秒），默认每 10 秒查一次所有店铺
   monitorIntervalMs: Number(process.env.MONITOR_INTERVAL_MS || 10000),

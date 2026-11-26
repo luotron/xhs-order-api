@@ -2,7 +2,7 @@
 
 基于 Node.js + Express + SQLite，封装小红书电商开放平台（商家自研应用）的授权与订单查询能力：
 
-1. 一个应用支持多个店铺授权（平台上限 10 个，超出需工单白名单）
+1. 一个应用支持多个店铺授权（平台上限 10 个，超出需工单白名单）；支持**多个应用并存**（不同开放平台账号/不同 appId），各应用授权各自店铺，统一监听上报
 2. 自动维护每个店铺的 accessToken / refreshToken（到期前自动刷新、调用时自动恢复）
 3. 提供「店铺ID / 店铺标识 + 订单号」查询订单状态的标准接口，以及订单列表接口
 4. 支付订单监听：每 10 秒轮询所有已授权店铺最近 30 分钟"更新"的订单（自动分页），**支付成功（paidTime>0）即触发上报**，启动时回填最近 60 分钟
@@ -240,9 +240,37 @@ POST /api/order/list
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/stores` | 店铺列表（含 token 有效性；店铺由授权回调自动登记） |
-| `DELETE /api/stores/:sellerId` | 删除店铺及其凭证 |
+| `GET /api/stores` | 店铺列表（含 token 有效性；**不传 appId 列出全部应用**，传 appId 只看该应用） |
+| `DELETE /api/stores/:sellerId` | 删除店铺及其凭证（多应用按 sellerId 自动定位应用，也可 ?appId= 指定） |
 | `POST /api/apps` `{appId, appSecret, redirectUri, name}` | 注册更多应用（多应用场景） |
+| `GET /api/apps` | 应用列表 |
+
+### 多应用接入（不同开放平台账号，不同 appId）
+
+数据模型原生支持多应用：`stores`/`credentials`/`order_events` 均带 `app_id` 维度，监听（回填+轮询）、token 自动刷新（全量扫描）、上报均自动覆盖全部应用×店铺，无需额外配置。
+
+新增一个开放平台账号的接入步骤：
+
+```text
+① POST /api/apps  注册新应用
+   { "appId": "新账号的AppId", "appSecret": "新账号AppSecret",
+     "redirectUri": "https://你的域名/callback/xhs/oauth/新账号AppId", "name": "账号名" }
+   注意：redirectUri 必须与新账号开放平台控制台配置的授权回调地址完全一致
+
+② GET /api/auth-url?appId=新账号AppId
+   返回授权链接，发给该账号下的店铺主账号打开点授权
+
+③ 平台 302 回调 → GET /callback/xhs/oauth/{appId}?code=xxx
+   自动换 token、登记店铺、标记已授权（沿用新账号的 AppId/Secret 签名）
+
+④ 之后全自动：新账号店铺与老账号店铺一起被轮询监听、token 统一续期、支付订单统一上报
+```
+
+其它多应用细节：
+
+- 订单查询接口（`/api/order/status`、`/api/order/list`、`/api/stores/:sellerId/token`、`/api/stores/:sellerId/refresh`）在未传 `appId` 时会**按 sellerId 自动定位所属应用**，也可显式 `?appId=` 指定
+- 授权回调兼容两种形式：`/callback/xhs/oauth/{appId}`（推荐，各应用独立回调地址）与 `/callback/xhs/oauth?code=xx&appId=xx`（旧式，缺省默认应用）
+- 同一店铺同时授权在多个应用下互不冲突（order_events 唯一键已升级为 seller_id+app_id+order_id）
 
 ## 真实店铺授权步骤
 

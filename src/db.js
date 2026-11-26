@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS credentials (
   FOREIGN KEY (seller_id, app_id) REFERENCES stores(seller_id, app_id)
 );
 
--- 成功订单事件表：去重（seller_id+order_id 唯一）+ 上报状态机
+-- 成功订单事件表：去重（seller_id+app_id+order_id 唯一）+ 上报状态机
 CREATE TABLE IF NOT EXISTS order_events (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   seller_id     TEXT NOT NULL,
@@ -60,10 +60,40 @@ CREATE TABLE IF NOT EXISTS order_events (
   created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
   updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
   reported_at   INTEGER,
-  UNIQUE(seller_id, order_id)
+  UNIQUE(seller_id, app_id, order_id)
 );
 CREATE INDEX IF NOT EXISTS idx_order_events_status ON order_events(report_status, updated_at);
 `);
+
+// 多应用升级迁移：旧库唯一约束为 (seller_id, order_id)，重建为 (seller_id, app_id, order_id)
+{
+  const oldSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='order_events'").get();
+  if (oldSql && !/UNIQUE\s*\(\s*seller_id\s*,\s*app_id\s*,\s*order_id\s*\)/.test(oldSql.sql)) {
+    db.exec(`
+      DROP INDEX IF EXISTS idx_order_events_status;
+      ALTER TABLE order_events RENAME TO order_events_old;
+      CREATE TABLE order_events (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        seller_id     TEXT NOT NULL,
+        app_id        TEXT NOT NULL,
+        order_id      TEXT NOT NULL,
+        order_status  INTEGER NOT NULL DEFAULT 7,
+        payload       TEXT NOT NULL DEFAULT '{}',
+        report_status INTEGER NOT NULL DEFAULT 0,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_error    TEXT NOT NULL DEFAULT '',
+        created_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+        updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now') * 1000),
+        reported_at   INTEGER,
+        UNIQUE(seller_id, app_id, order_id)
+      );
+      CREATE INDEX idx_order_events_status ON order_events(report_status, updated_at);
+      INSERT INTO order_events SELECT * FROM order_events_old;
+      DROP TABLE order_events_old;
+    `);
+    console.log('[db] order_events 唯一约束已升级为 (seller_id, app_id, order_id)');
+  }
+}
 
 function upsertApp({ appId, appSecret, redirectUri, name = '' }) {
   db.prepare(`
@@ -100,7 +130,8 @@ function getStore(sellerId, appId) {
 }
 
 function listStores(appId) {
-  return db.prepare('SELECT * FROM stores WHERE app_id = ?').all(appId);
+  if (appId) return db.prepare('SELECT * FROM stores WHERE app_id = ?').all(appId);
+  return db.prepare('SELECT * FROM stores').all(); // 多应用：不传 appId 列出全部
 }
 
 function setAuthStatus(sellerId, appId, status) {
@@ -127,7 +158,14 @@ function getCredential(sellerId, appId) {
 }
 
 function listCredentials(appId) {
-  return db.prepare('SELECT * FROM credentials WHERE app_id = ?').all(appId);
+  if (appId) return db.prepare('SELECT * FROM credentials WHERE app_id = ?').all(appId);
+  return db.prepare('SELECT * FROM credentials').all(); // 多应用：不传 appId 列出全部
+}
+
+/** 按 sellerId 反查所属应用（多应用下未显式传 appId 时自动定位） */
+function findAppIdBySellerId(sellerId) {
+  const row = db.prepare('SELECT app_id FROM stores WHERE seller_id = ? ORDER BY rowid LIMIT 1').get(String(sellerId));
+  return row ? row.app_id : '';
 }
 
 function deleteStore(sellerId, appId) {
@@ -161,8 +199,8 @@ function insertOrderEvent({ sellerId, appId, orderId, orderStatus, payload }) {
   return r.changes > 0;
 }
 
-function getOrderEvent(sellerId, orderId) {
-  return db.prepare('SELECT * FROM order_events WHERE seller_id = ? AND order_id = ?').get(sellerId, orderId);
+function getOrderEvent(appId, sellerId, orderId) {
+  return db.prepare('SELECT * FROM order_events WHERE app_id = ? AND seller_id = ? AND order_id = ?').get(appId, sellerId, orderId);
 }
 
 /** 待上报的事件（0待上报；含上次因崩溃卡在"上报中"的事件可另行重置） */
@@ -213,6 +251,7 @@ module.exports = {
   saveCredential,
   getCredential,
   listCredentials,
+  findAppIdBySellerId,
   deleteStore,
   saveTestCode,
   getLatestTestCode,

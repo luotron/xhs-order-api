@@ -62,7 +62,7 @@ async function pollWindow(appId, sellerId, startTime, endTime) {
     // 后端按支付时间±30分钟匹配，这类订单上报必失败，直接标记终态跳过，不进上报队列
     const paidAt = Number(o.paidTime) || 0;
     if (paidAt && nowMs - paidAt > config.reportMaxPaidAgeMs) {
-      const ev = db.getOrderEvent(sellerId, o.orderId);
+      const ev = db.getOrderEvent(appId, sellerId, o.orderId);
       if (ev) {
         db.updateOrderEvent(ev.id, {
           report_status: 4,
@@ -108,24 +108,34 @@ function listAuthorizedStores() {
   return stores;
 }
 
-/** 一次轮询：所有店铺 × 最近 30 分钟更新窗口 */
+/** 一次轮询：所有应用 × 所有店铺 × 最近 30 分钟更新窗口（防重叠：上一轮未结束则跳过本轮） */
+let pollRunning = false;
 async function pollOnce() {
-  const stores = listAuthorizedStores();
-  const now = Math.floor(Date.now() / 1000);
-  const start = now - config.monitorWindowMinutes * 60;
-  const summary = [];
-  for (const { appId, sellerId } of stores) {
-    try {
-      const r = await pollWindow(appId, sellerId, start, now);
-      summary.push({ sellerId, ...r });
-    } catch (e) {
-      console.error(`[orderMonitor] 轮询失败 sellerId=${sellerId} error=${e.message}`);
-      summary.push({ sellerId, error: e.message });
-    }
-    // 店铺间错峰 300ms，降低突发请求被网关限流/重置的概率
-    await new Promise((r) => setTimeout(r, 300));
+  if (pollRunning) {
+    console.log('[orderMonitor] 上一轮轮询未结束，跳过本轮');
+    return null;
   }
-  return summary;
+  pollRunning = true;
+  try {
+    const stores = listAuthorizedStores();
+    const now = Math.floor(Date.now() / 1000);
+    const start = now - config.monitorWindowMinutes * 60;
+    const summary = [];
+    for (const { appId, sellerId } of stores) {
+      try {
+        const r = await pollWindow(appId, sellerId, start, now);
+        summary.push({ appId, sellerId, ...r });
+      } catch (e) {
+        console.error(`[orderMonitor] 轮询失败 appId=${appId} sellerId=${sellerId} error=${e.message}`);
+        summary.push({ appId, sellerId, error: e.message });
+      }
+      // 店铺间错峰 300ms，降低突发请求被网关限流/重置的概率
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    return summary;
+  } finally {
+    pollRunning = false;
+  }
 }
 
 /**

@@ -13,11 +13,19 @@ app.use(express.json());
 const asyncH = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 function getAppId(req) {
-  return (req.query.appId || req.body.appId || (config.defaultApp && config.defaultApp.appId)) || '';
+  return (req.query.appId || req.body.appId) || '';
+}
+
+/** 应用选择：显式传 appId 优先；否则若服务里只有一个应用则自动用它（单应用体验），多应用必须显式指定 */
+function pickAppId(explicit) {
+  if (explicit) return explicit;
+  const apps = db.listApps();
+  if (apps.length === 1) return apps[0].app_id;
+  return '';
 }
 
 /**
- * 解析 appId（多应用）：显式传 appId 优先；否则按 sellerId 反查所属应用；再否则默认应用。
+ * 解析 appId（多应用）：显式传 appId 优先；否则按 sellerId 反查所属应用；单应用场景自动取唯一应用。
  */
 function resolveAppId(req, sellerId) {
   const explicit = (req.query && req.query.appId) || (req.body && req.body.appId);
@@ -26,7 +34,7 @@ function resolveAppId(req, sellerId) {
     const found = db.findAppIdBySellerId(String(sellerId));
     if (found) return found;
   }
-  return getAppId(req);
+  return pickAppId('');
 }
 
 // ---------- 基础 ----------
@@ -42,6 +50,20 @@ app.post('/api/apps', (req, res) => {
   if (!appId || !appSecret) return res.status(400).json({ success: false, error: 'appId/appSecret 必填' });
   db.upsertApp({ appId, appSecret, redirectUri: redirectUri || '', name: name || '' });
   res.json({ success: true, data: db.getApp(appId) });
+});
+
+/** 删除应用：级联清理其店铺/凭证/订单事件（先确认该应用没有还在用的店铺） */
+app.delete('/api/apps/:appId', (req, res) => {
+  const appId = String(req.params.appId);
+  const stores = db.listStores(appId);
+  if (stores.length > 0) {
+    return res.status(409).json({
+      success: false,
+      error: `该应用下还有 ${stores.length} 个店铺，请先删除店铺（DELETE /api/stores/:sellerId?appId=${appId}）再删应用`,
+    });
+  }
+  const ok = db.deleteApp(appId);
+  res.json({ success: ok, data: { appId, deleted: ok } });
 });
 
 // ---------- 店铺管理 ----------
@@ -62,9 +84,10 @@ app.get('/api/stores', (req, res) => {
   res.json({ data: stores });
 });
 
-/** 生成店铺授权链接（发给店铺主账号打开，授权后自动回调注册店铺并换 token）。多应用：传 ?appId=xxx */
+/** 生成店铺授权链接（发给店铺主账号打开，授权后自动回调注册店铺并换 token）。多应用：传 ?appId=xxx（多应用时必传） */
 app.get('/api/auth-url', (req, res) => {
-  const appId = getAppId(req);
+  const appId = pickAppId(getAppId(req));
+  if (!appId) return res.status(400).json({ success: false, error: '缺少 appId：多应用时请传 ?appId=xxx' });
   const appInfo = db.getApp(appId);
   if (!appInfo) return res.status(404).json({ success: false, error: `应用不存在: ${appId}，请先 POST /api/apps 注册` });
   const url = `${config.authorizeUrl}?appId=${appInfo.app_id}&redirectUri=${encodeURIComponent(appInfo.redirect_uri)}`;
@@ -96,7 +119,7 @@ app.delete('/api/stores/:sellerId', (req, res) => {
 // ---------- 授权 ----------
 /**
  * 控制台配置的"应用授权回调地址"指向本服务：
- *  - 默认应用：GET /callback/xhs/oauth?code=xxx
+ *  - 单应用：GET /callback/xhs/oauth?code=xxx（自动取唯一应用）
  *  - 多应用（推荐）：GET /callback/xhs/oauth/{appId}?code=xxx（每个应用在控制台配置自己的回调地址）
  * 店铺主账号在授权页点"授权"后，平台 302 带 code 跳转过来，本接口自动完成：
  * code 换 token → 持久化（credentials 表）→ 店铺标记已授权。
@@ -133,9 +156,13 @@ app.get('/callback/xhs/oauth/:appId', asyncH(async (req, res) => {
   await handleOauthCallback(req, res, String(req.params.appId));
 }));
 
-// 兼容旧回调（appId 可选，缺省用默认应用）
+// 兼容旧回调（appId 可选：单应用自动取唯一应用，多应用必须 ?appId= 指定）
 app.get('/callback/xhs/oauth', asyncH(async (req, res) => {
-  const targetAppId = (req.query.appId || (config.defaultApp && config.defaultApp.appId) || '');
+  const targetAppId = pickAppId(req.query.appId || '');
+  if (!targetAppId) {
+    console.error('[callback] 多应用下旧式回调地址未带 appId，请改用 /callback/xhs/oauth/{appId}');
+    return res.status(400).send('多应用下请在回调地址中携带 appId（/callback/xhs/oauth/{appId}）');
+  }
   await handleOauthCallback(req, res, targetAppId);
 }));
 
@@ -143,8 +170,9 @@ app.get('/callback/xhs/oauth', asyncH(async (req, res) => {
 app.post('/api/oauth/exchange', asyncH(async (req, res) => {
   const { code, appId } = req.body || {};
   if (!code) return res.status(400).json({ success: false, error: 'code 必填' });
-  const targetAppId = appId || (config.defaultApp && config.defaultApp.appId);
-  console.log('[oauth] 手动 code 换 token，code 前缀=', code.slice(0, 12));
+  const targetAppId = pickAppId(appId || '');
+  if (!targetAppId) return res.status(400).json({ success: false, error: '多应用下请在 body 中指定 appId' });
+  console.log('[oauth] 手动 code 换 token，appId=', targetAppId, 'code 前缀=', code.slice(0, 12));
   const r = await tokenManager.exchangeCode(targetAppId, code);
   console.log('[oauth] 换 token 成功', JSON.stringify(r));
   res.json({ success: true, data: r });
@@ -245,15 +273,8 @@ app.use((err, req, res, next) => {
 });
 
 // ---------- 启动 ----------
-if (config.defaultApp.appId && config.defaultApp.appSecret) {
-  db.upsertApp({
-    appId: config.defaultApp.appId,
-    appSecret: config.defaultApp.appSecret,
-    redirectUri: config.defaultApp.redirectUri,
-    name: '默认应用',
-  });
-  console.log(`[app] 默认应用已同步: ${config.defaultApp.appId}`);
-}
+// 应用不再走 env 配置：首次部署先 POST /api/apps 注册应用（或从旧库迁移的 apps 表直接沿用）
+console.log(`[app] 已注册应用数: ${db.listApps().length}${db.listApps().length ? ' (' + db.listApps().map((a) => a.app_id).join(', ') + ')' : '（空，请 POST /api/apps 注册）'}`);
 
 tokenManager.startScheduler();
 reportService.startReporter();

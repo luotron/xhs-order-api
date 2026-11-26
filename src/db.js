@@ -175,6 +175,18 @@ function deleteStore(sellerId, appId) {
   })();
 }
 
+/** 删除应用及其全部店铺/凭证/订单事件（级联清理） */
+function deleteApp(appId) {
+  const r = db.transaction(() => {
+    const n = db.prepare('DELETE FROM apps WHERE app_id = ?').run(appId);
+    db.prepare('DELETE FROM credentials WHERE app_id = ?').run(appId);
+    db.prepare('DELETE FROM stores WHERE app_id = ?').run(appId);
+    db.prepare('DELETE FROM order_events WHERE app_id = ?').run(appId);
+    return n.changes;
+  })();
+  return r > 0;
+}
+
 function saveTestCode(code) {
   db.prepare('CREATE TABLE IF NOT EXISTS test_codes (code TEXT PRIMARY KEY, created_at INTEGER)').run();
   db.prepare('INSERT OR REPLACE INTO test_codes (code, created_at) VALUES (?, ?)').run(code, Date.now());
@@ -253,6 +265,7 @@ module.exports = {
   listCredentials,
   findAppIdBySellerId,
   deleteStore,
+  deleteApp,
   saveTestCode,
   getLatestTestCode,
   insertOrderEvent,

@@ -26,8 +26,6 @@ process.env.REPORT_RETRY_BACKOFF_MS = '10';
 process.env.REPORT_MAX_TOTAL_ATTEMPTS = '2';
 process.env.REPORT_RETRY_COOLDOWN_MS = '80';
 process.env.REPORT_RETRY_DEADLINE_MS = '60000';
-process.env.APP_ID = 'app-test';
-process.env.APP_SECRET = 'secret-test';
 
 // ---- mock 后端：按 orderId 决定响应 ----
 const hits = {}; // orderId -> 次数

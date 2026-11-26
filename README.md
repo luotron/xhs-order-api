@@ -17,14 +17,13 @@ npm start          # http://127.0.0.1:8899
 npm test           # 校验签名算法与官方示例一致
 ```
 
-配置在 `.env`（应用级凭证）：
+配置在 `.env`（仅服务级配置，**应用凭证不写在 env**）：
 
 | 变量 | 说明 |
 |---|---|
-| `APP_ID` | 控制台-应用管理-应用详情 的 AppId |
-| `APP_SECRET` | 应用详情页点"显示"查看 |
-| `APP_REDIRECT_URI` | 与开放平台控制台配置的应用授权回调地址一致 |
 | `XHS_GATEWAY` | 生产默认 `https://ark.xiaohongshu.com/ark/open_api/v3/common_controller` |
+
+应用（appId/appSecret/redirectUri）通过接口管理：`POST /api/apps` 注册、`GET /api/apps` 列表、`DELETE /api/apps/{appId}` 删除，记录持久化在 `data/xhs.db`。参见「多应用接入」一节。
 
 ## 整体流程：平台侧 vs 本服务侧（为什么平台有店铺，服务还要留记录）
 
@@ -45,7 +44,7 @@ npm test           # 校验签名算法与官方示例一致
 ① 平台侧：控制台"授权管理"→ 添加授权店铺（输入 sellerId）
    作用：让平台知道这家店允许被你的应用授权
 
-② 生成授权链接：GET /api/auth-url（或控制台"复制授权链接"）
+② 生成授权链接：GET /api/auth-url?appId=xxx（多应用必传；单应用可省）（或控制台"复制授权链接"）
    发给店铺主账号在浏览器打开点"授权"
    ↓
 ③ 平台生成 code → 302 跳到回调地址
@@ -73,7 +72,7 @@ npm test           # 校验签名算法与官方示例一致
 
 | 参数 | 维护方式 |
 |---|---|
-| `appId` / `appSecret` / `redirectUri` | **长期固定**，写在 `.env`，启动时自动同步进 DB（`apps` 表）。App Secret 重置后需同步更新 |
+| `appId` / `appSecret` / `redirectUri` | **长期固定**，通过 `POST /api/apps` 注册进 DB（`apps` 表），**不写在 .env**。App Secret 重置后重新调 `POST /api/apps` 更新 |
 | `method` / `version` | 代码内固定，`version=2.0` |
 | `timestamp` / `sign` | **每次请求动态计算**，无需维护。`sign = md5(method + "?" + 按字典序排列的 appId/timestamp/version + appSecret)`，accessToken 不参与签名 |
 | 每店铺 `accessToken` | **自动维护**（`credentials` 表）：授权时入库；快过期（默认提前10分钟）由后台调度自动用 refreshToken 刷新；调用中遇到失效会即时刷新重试一次 |
@@ -242,8 +241,9 @@ POST /api/order/list
 |---|---|
 | `GET /api/stores` | 店铺列表（含 token 有效性；**不传 appId 列出全部应用**，传 appId 只看该应用） |
 | `DELETE /api/stores/:sellerId` | 删除店铺及其凭证（多应用按 sellerId 自动定位应用，也可 ?appId= 指定） |
-| `POST /api/apps` `{appId, appSecret, redirectUri, name}` | 注册更多应用（多应用场景） |
+| `POST /api/apps` `{appId, appSecret, redirectUri, name}` | 注册应用（应用凭证统一走接口管理，不写 .env） |
 | `GET /api/apps` | 应用列表 |
+| `DELETE /api/apps/:appId` | 删除应用（该应用下有店铺时返回 409 保护，先删店铺再删应用） |
 
 ### 多应用接入（不同开放平台账号，不同 appId）
 
@@ -269,7 +269,7 @@ POST /api/order/list
 其它多应用细节：
 
 - 订单查询接口（`/api/order/status`、`/api/order/list`、`/api/stores/:sellerId/token`、`/api/stores/:sellerId/refresh`）在未传 `appId` 时会**按 sellerId 自动定位所属应用**，也可显式 `?appId=` 指定
-- 授权回调兼容两种形式：`/callback/xhs/oauth/{appId}`（推荐，各应用独立回调地址）与 `/callback/xhs/oauth?code=xx&appId=xx`（旧式，缺省默认应用）
+- 授权回调两种形式：`/callback/xhs/oauth/{appId}`（推荐，各应用独立回调地址）与 `/callback/xhs/oauth?code=xx&appId=xx`（旧式；单应用不传 appId 也自动识别，多应用必须带）
 - 同一店铺同时授权在多个应用下互不冲突（order_events 唯一键已升级为 seller_id+app_id+order_id）
 
 ## 真实店铺授权步骤

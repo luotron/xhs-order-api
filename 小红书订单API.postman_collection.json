@@ -2,10 +2,57 @@
 	"info": {
 		"_postman_id": "xhs-order-api-001",
 		"name": "小红书订单API服务",
-		"description": "小红书开放平台多店铺授权管理与订单状态查询服务。店铺通过授权链接授权后自动注册，无需手动注册。导入 ApiPost：导入 → Postman格式 → 本文件 + 环境文件。",
+		"description": "小红书开放平台多店铺授权管理与订单状态查询服务。应用（appId/appSecret）通过接口注册管理（0-应用管理），店铺通过授权链接授权后自动注册。多应用（不同开放平台账号）并存，统一监听与上报。导入 ApiPost：导入 → Postman格式 → 本文件 + 环境文件。",
 		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
 	},
 	"item": [
+		{
+			"name": "0-应用管理",
+			"item": [
+				{
+					"name": "应用列表",
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/apps",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "apps"]
+						}
+					}
+				},
+				{
+					"name": "注册应用",
+					"request": {
+						"method": "POST",
+						"header": [
+							{ "key": "Content-Type", "value": "application/json" }
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n  \"appId\": \"{{appId}}\",\n  \"appSecret\": \"开放平台应用详情页的AppSecret\",\n  \"redirectUri\": \"{{baseUrl}}/callback/xhs/oauth/{{appId}}\",\n  \"name\": \"应用备注名\"\n}"
+						},
+						"url": {
+							"raw": "{{baseUrl}}/api/apps",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "apps"]
+						}
+					}
+				},
+				{
+					"name": "删除应用",
+					"request": {
+						"method": "DELETE",
+						"header": [],
+						"url": {
+							"raw": "{{baseUrl}}/api/apps/{{appId}}",
+							"host": ["{{baseUrl}}"],
+							"path": ["api", "apps", "{{appId}}"]
+						}
+					}
+				}
+			]
+		},
 		{
 			"name": "1-基础",
 			"item": [

@@ -8,11 +8,7 @@ module.exports = {
   version: '2.0',
   tokenRefreshAheadMs: Number(process.env.TOKEN_REFRESH_AHEAD_MS || 600000),
   refreshSweepIntervalMs: Number(process.env.REFRESH_SWEEP_INTERVAL_MS || 300000),
-  defaultApp: {
-    appId: process.env.APP_ID || '',
-    appSecret: process.env.APP_SECRET || '',
-    redirectUri: process.env.APP_REDIRECT_URI || '',
-  },
+  defaultApp: null, // 应用不再走 env 配置，统一通过 /api/apps 接口管理
   // ---------- 成功订单监听与上报 ----------
   // 监听轮询间隔（毫秒），默认每 10 秒查一次所有店铺
   monitorIntervalMs: Number(process.env.MONITOR_INTERVAL_MS || 10000),

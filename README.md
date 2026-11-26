@@ -273,6 +273,12 @@ POST /api/order/list
 - 授权回调两种形式：`/callback/xhs/oauth/{appId}`（推荐，各应用独立回调地址）与 `/callback/xhs/oauth?code=xx&appId=xx`（旧式；单应用不传 appId 也自动识别，多应用必须带）
 - 同一店铺同时授权在多个应用下互不冲突（order_events 唯一键已升级为 seller_id+app_id+order_id）
 
+相关文档：
+
+- [多应用多店铺配置教程](docs/多应用多店铺配置教程.md)
+- [旧回调地址迁移教程](docs/旧回调地址迁移教程.md)
+- [生产环境更新教程](docs/生产环境更新教程.md)
+
 ## 真实店铺授权步骤
 
 1. 控制台 → 应用管理 → 授权管理 → 输入店铺 ID（千帆-店铺账号信息里的 sellerId）→ 添加授权店铺

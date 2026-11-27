@@ -147,7 +147,12 @@ async function handleOauthCallback(req, res, targetAppId) {
     res.send(`授权成功：appId=${r.appId} sellerId=${r.sellerId} sellerName=${r.sellerName}，可关闭本页面`);
   } catch (e) {
     console.error('[callback] code换取token失败', e.message, 'code前缀=', code.slice(0, 12));
-    res.status(500).send(`换取token失败: ${e.message}`);
+    let msg = `换取token失败: ${e.message}`;
+    if (e.errorCode === 999 || /授权CODE与应用不匹配/.test(e.message || '')) {
+      msg += '。【授权CODE与应用不匹配】该 code 属于其它 appId：请确认店铺是通过哪个应用的授权链接点的授权，' +
+        '并把对应应用注册到本服务（回调地址用 /callback/xhs/oauth/{appId} 形式，且与控制台配置一致）';
+    }
+    res.status(500).send(msg);
   }
 }
 
@@ -158,10 +163,14 @@ app.get('/callback/xhs/oauth/:appId', asyncH(async (req, res) => {
 
 // 兼容旧回调（appId 可选：单应用自动取唯一应用，多应用必须 ?appId= 指定）
 app.get('/callback/xhs/oauth', asyncH(async (req, res) => {
-  const targetAppId = pickAppId(req.query.appId || '');
+  const explicit = req.query.appId || '';
+  const targetAppId = pickAppId(explicit);
   if (!targetAppId) {
     console.error('[callback] 多应用下旧式回调地址未带 appId，请改用 /callback/xhs/oauth/{appId}');
     return res.status(400).send('多应用下请在回调地址中携带 appId（/callback/xhs/oauth/{appId}）');
+  }
+  if (!explicit) {
+    console.log(`[callback] 回调未带 appId，自动识别唯一应用 appId=${targetAppId}（多应用请改用带 appId 的回调地址）`);
   }
   await handleOauthCallback(req, res, targetAppId);
 }));

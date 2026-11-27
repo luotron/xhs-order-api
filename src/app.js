@@ -38,17 +38,31 @@ function resolveAppId(req, sellerId) {
 }
 
 // ---------- 基础 ----------
-app.get('/health', (req, res) => res.json({ ok: true, time: Date.now() }));
+app.get('/health', (req, res) => res.json({ ok: true, time: Date.now(), version: config.appVersion }));
 
 // ---------- 应用管理 ----------
 app.get('/api/apps', (req, res) => {
   res.json({ data: db.listApps() });
 });
 
+/**
+ * 注册/更新应用：
+ *  - 新应用：appId/appSecret 必填
+ *  - 已存在应用：可只传要改的字段（appSecret 省略时保留原密钥，避免误覆盖）
+ */
 app.post('/api/apps', (req, res) => {
   const { appId, appSecret, redirectUri, name } = req.body || {};
-  if (!appId || !appSecret) return res.status(400).json({ success: false, error: 'appId/appSecret 必填' });
-  db.upsertApp({ appId, appSecret, redirectUri: redirectUri || '', name: name || '' });
+  if (!appId) return res.status(400).json({ success: false, error: 'appId 必填' });
+  const existing = db.getApp(appId);
+  if (!existing && !appSecret) {
+    return res.status(400).json({ success: false, error: '新应用必须提供 appSecret' });
+  }
+  db.upsertApp({
+    appId,
+    appSecret: appSecret || (existing ? existing.app_secret : ''),
+    redirectUri: redirectUri !== undefined && redirectUri !== '' ? redirectUri : (existing ? existing.redirect_uri : ''),
+    name: name || (existing ? existing.name : ''),
+  });
   res.json({ success: true, data: db.getApp(appId) });
 });
 
@@ -147,12 +161,7 @@ async function handleOauthCallback(req, res, targetAppId) {
     res.send(`授权成功：appId=${r.appId} sellerId=${r.sellerId} sellerName=${r.sellerName}，可关闭本页面`);
   } catch (e) {
     console.error('[callback] code换取token失败', e.message, 'code前缀=', code.slice(0, 12));
-    let msg = `换取token失败: ${e.message}`;
-    if (e.errorCode === 999 || /授权CODE与应用不匹配/.test(e.message || '')) {
-      msg += '。【授权CODE与应用不匹配】该 code 属于其它 appId：请确认店铺是通过哪个应用的授权链接点的授权，' +
-        '并把对应应用注册到本服务（回调地址用 /callback/xhs/oauth/{appId} 形式，且与控制台配置一致）';
-    }
-    res.status(500).send(msg);
+    res.status(500).send(`换取token失败: ${e.message}`);
   }
 }
 
@@ -163,14 +172,10 @@ app.get('/callback/xhs/oauth/:appId', asyncH(async (req, res) => {
 
 // 兼容旧回调（appId 可选：单应用自动取唯一应用，多应用必须 ?appId= 指定）
 app.get('/callback/xhs/oauth', asyncH(async (req, res) => {
-  const explicit = req.query.appId || '';
-  const targetAppId = pickAppId(explicit);
+  const targetAppId = pickAppId(req.query.appId || '');
   if (!targetAppId) {
     console.error('[callback] 多应用下旧式回调地址未带 appId，请改用 /callback/xhs/oauth/{appId}');
     return res.status(400).send('多应用下请在回调地址中携带 appId（/callback/xhs/oauth/{appId}）');
-  }
-  if (!explicit) {
-    console.log(`[callback] 回调未带 appId，自动识别唯一应用 appId=${targetAppId}（多应用请改用带 appId 的回调地址）`);
   }
   await handleOauthCallback(req, res, targetAppId);
 }));
@@ -283,14 +288,14 @@ app.use((err, req, res, next) => {
 
 // ---------- 启动 ----------
 // 应用不再走 env 配置：首次部署先 POST /api/apps 注册应用（或从旧库迁移的 apps 表直接沿用）
-console.log(`[app] 已注册应用数: ${db.listApps().length}${db.listApps().length ? ' (' + db.listApps().map((a) => a.app_id).join(', ') + ')' : '（空，请 POST /api/apps 注册）'}`);
+console.log(`[app] 服务版本 v${config.appVersion}，已注册应用数: ${db.listApps().length}${db.listApps().length ? ' (' + db.listApps().map((a) => a.app_id).join(', ') + ')' : '（空，请 POST /api/apps 注册）'}`);
 
 tokenManager.startScheduler();
 reportService.startReporter();
 orderMonitor.startMonitor();
 
 app.listen(config.port, () => {
-  console.log(`小红书订单API服务已启动: http://127.0.0.1:${config.port}`);
+  console.log(`小红书订单API服务 v${config.appVersion} 已启动: http://127.0.0.1:${config.port}`);
   console.log(`网关: ${config.gateway}`);
   console.log('接口文档：GET /api/order/status、POST /api/order/list、POST /api/oauth/exchange、GET /callback/xhs/oauth');
 });

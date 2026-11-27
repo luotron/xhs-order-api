@@ -242,7 +242,7 @@ POST /api/order/list
 |---|---|
 | `GET /api/stores` | 店铺列表（含 token 有效性；**不传 appId 列出全部应用**，传 appId 只看该应用） |
 | `DELETE /api/stores/:sellerId` | 删除店铺及其凭证（多应用按 sellerId 自动定位应用，也可 ?appId= 指定） |
-| `POST /api/apps` `{appId, appSecret, redirectUri, name}` | 注册应用（应用凭证统一走接口管理，不写 .env） |
+| `POST /api/apps` `{appId, appSecret, redirectUri, name}` | 注册/更新应用（新应用 appSecret 必填；更新已有应用可省略 appSecret，只传要改的字段，密钥保留） |
 | `GET /api/apps` | 应用列表 |
 | `DELETE /api/apps/:appId` | 删除应用（该应用下有店铺时返回 409 保护，先删店铺再删应用） |
 

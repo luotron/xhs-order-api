@@ -160,6 +160,13 @@ server.listen(0, '127.0.0.1', async () => {
     check('未发起POST(未用占位金额)', !hits['NOAMOUNT'], `hits=${hits['NOAMOUNT']}`);
     check('记录金额待补全原因', /金额待补全/.test(ev('NOAMOUNT').last_error), ev('NOAMOUNT').last_error);
 
+    // ---- 9. 手动补报绕过支付过旧过滤：会发起 POST ----
+    console.log('[9] 手动补报绕过过旧过滤');
+    db.insertOrderEvent(mkEvent('STALE2', {}, Date.now() - 3 * 3600 * 1000));
+    r = await reportService.reportEvent(ev('STALE2'), { skipPaidAgeCheck: true });
+    check('绕过过滤后发起POST', hits['STALE2'] === 1, `hits=${hits['STALE2']}`);
+    check('返回 false（后端 500 拒绝）', r === false && ev('STALE2').report_status === 4, `status=${ev('STALE2').report_status}`);
+
     console.log(`\n结果：${pass} 通过，${fail} 失败`);
     server.close();
     db.db.close();

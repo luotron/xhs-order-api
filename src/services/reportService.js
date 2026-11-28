@@ -106,8 +106,9 @@ function logOrderTable(event, summary) {
  *  - 其余失败（网络/HTTP 5xx/100033 锁/100047 日结等）按瞬时失败重试；
  *    单事件累计尝试超过 reportMaxTotalAttempts → 标记 4 终态，防止无限循环上报
  */
-async function reportEvent(event) {
+async function reportEvent(event, opts = {}) {
   // 支付时间过旧：后端按支付时间±30分钟窗口匹配，过久上报必失败，直接终态跳过、不再重试
+  // （手动补报可传 skipPaidAgeCheck=true 绕过：后端匹配窗口是历史窗口，特定订单人工确认场景允许）
   let payload;
   try {
     payload = JSON.parse(event.payload || '{}');
@@ -115,7 +116,7 @@ async function reportEvent(event) {
     payload = {};
   }
   const paidAt = Number(payload.paidTime) || 0;
-  if (paidAt && config.reportMaxPaidAgeMs > 0 && Date.now() - paidAt > config.reportMaxPaidAgeMs) {
+  if (!opts.skipPaidAgeCheck && paidAt && config.reportMaxPaidAgeMs > 0 && Date.now() - paidAt > config.reportMaxPaidAgeMs) {
     db.updateOrderEvent(event.id, {
       report_status: 4,
       last_error: `支付时间过旧（${Math.round((Date.now() - paidAt) / 60000)}分钟前支付），超过上报时效，不再上报`,

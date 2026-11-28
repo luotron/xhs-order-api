@@ -128,20 +128,14 @@ server.listen(0, '127.0.0.1', async () => {
     r = await reportService.reportEvent(ev('PERM500MULTI'));
     check('返回 false 且状态=4', r === false && ev('PERM500MULTI').report_status === 4);
 
-    // ---- 5. 500 暂无匹配订单：瞬时 → 3 → 冷却后兜底 → 达上限 → 4 ----
-    console.log('[5] 瞬时失败 → 兜底 → 上限终态');
+    // ---- 5. 500 暂无匹配订单：业务拒绝 → 直接终态 4，不重试（线上实测重试 0 例成功）----
+    console.log('[5] 500 暂无匹配订单直接终态');
     db.insertOrderEvent(mkEvent('NOMATCH'));
     r = await reportService.reportEvent(ev('NOMATCH'));
-    check('第一轮后状态=3(待兜底)', r === false && ev('NOMATCH').report_status === 3, `status=${ev('NOMATCH').report_status}`);
-    const nBefore = hits['NOMATCH'];
+    check('返回 false 且状态=4(终态)', r === false && ev('NOMATCH').report_status === 4, `status=${ev('NOMATCH').report_status}`);
+    const nNomatch = hits['NOMATCH'];
     await reportService.processQueue();
-    check('冷却期内不兜底(无新POST)', hits['NOMATCH'] === nBefore, `hits=${hits['NOMATCH']}`);
-    await sleep(120);
-    await reportService.processQueue();
-    check('冷却后兜底并达上限 → 状态4(终态)', ev('NOMATCH').report_status === 4, `status=${ev('NOMATCH').report_status}`);
-    const nFinal = hits['NOMATCH'];
-    await reportService.processQueue();
-    check('终态后不再POST', hits['NOMATCH'] === nFinal, `hits=${hits['NOMATCH']}`);
+    check('终态后不再POST(仅1次)', hits['NOMATCH'] === nNomatch && nNomatch === 1, `hits=${hits['NOMATCH']}`);
 
     // ---- 6. HTTP 404（后端未部署场景）：走瞬时失败路径，受上限约束 ----
     console.log('[6] HTTP 404 → 瞬时失败路径');
@@ -157,6 +151,14 @@ server.listen(0, '127.0.0.1', async () => {
     check('返回 false 且状态=4(终态)', r === false && ev('STALE').report_status === 4, `status=${ev('STALE').report_status}`);
     check('未发起POST', !hits['STALE'], `hits=${hits['STALE']}`);
     check('记录过旧原因', /支付时间过旧/.test(ev('STALE').last_error), ev('STALE').last_error);
+
+    // ---- 8. 金额未补全（详情接口失败）：禁止占位金额上报，按瞬时失败待兜底 ----
+    console.log('[8] 金额未补全跳过本轮上报');
+    db.insertOrderEvent(mkEvent('NOAMOUNT', { totalPayAmount: undefined, merchantActualReceiveAmount: undefined, totalDepositAmount: undefined }));
+    r = await reportService.reportEvent(ev('NOAMOUNT'));
+    check('返回 false 且状态=3(待兜底)', r === false && ev('NOAMOUNT').report_status === 3, `status=${ev('NOAMOUNT').report_status}`);
+    check('未发起POST(未用占位金额)', !hits['NOAMOUNT'], `hits=${hits['NOAMOUNT']}`);
+    check('记录金额待补全原因', /金额待补全/.test(ev('NOAMOUNT').last_error), ev('NOAMOUNT').last_error);
 
     console.log(`\n结果：${pass} 通过，${fail} 失败`);
     server.close();

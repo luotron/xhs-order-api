@@ -100,9 +100,10 @@ function logOrderTable(event, summary) {
  * 成功判定（以响应体 code 为准，不能只看 HTTP 状态）：
  *  - code === 200           → 上报成功，标记 2，永不再上报
  *  - code === 100043        → 后端订单已完结（已确认过），同样标记 2，不再上报
- *  - 终态业务失败（100019/100038/100068，或 500 多条相同/差价过大/参数错误）
- *                           → 标记 4 终态，不再重试上报
- *  - 其余失败（网络/HTTP 5xx/100033 锁/100047 日结/500 暂无匹配订单）按瞬时失败重试；
+ *  - 终态业务失败（100019/100038/100068，以及 500 全部业务拒绝：多条相同/差价过大/参数错误/暂无匹配订单）
+ *                           → 标记 4 终态，不再重试上报（匹配窗口为历史窗口，重试不会改变结果）
+ *  - 金额未补全（订单详情接口超时）→ 禁止用占位金额上报，按瞬时失败跳过本轮，等兜底重新补全
+ *  - 其余失败（网络/HTTP 5xx/100033 锁/100047 日结等）按瞬时失败重试；
  *    单事件累计尝试超过 reportMaxTotalAttempts → 标记 4 终态，防止无限循环上报
  */
 async function reportEvent(event) {
@@ -155,7 +156,7 @@ async function reportEvent(event) {
     sellerId: summary.sellerId,
     orderId: summary.orderId,
     shopName: summary.shopName,
-    amount: summary.amountYuan === '-' ? '0.00' : summary.amountYuan, // 必填，纯数字金额字符串
+    amount: summary.amountYuan, // 必填，纯数字金额字符串；金额未补全时禁止用占位值上报（见下方检查）
     paidTime: summary.paidTime, // 必填，yyyy-MM-dd HH:mm:ss
   };
   if (summary.finishTime !== '-') reportParams.finishTime = summary.finishTime; // 可选
@@ -163,6 +164,11 @@ async function reportEvent(event) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       if (!config.reportUrl) throw new Error('上报地址未配置（REPORT_BASE_URL）');
+      // 金额未补全（订单详情接口超时/失败）：拿占位金额(0.00)上报会被后端判"差价过大"并打成终态，
+      // 这里按瞬时失败跳过本轮 POST，等下一轮兜底重新补全金额再上报
+      if (summary.amountYuan === '-') {
+        throw new Error('金额待补全（订单详情接口暂不可用），稍后重试');
+      }
       // 按对接文档：明文 JSON、无登录态（接口在 SaToken freePath 白名单）
       const resp = await axios.post(config.reportUrl, reportParams, {
         headers: {
@@ -210,8 +216,10 @@ async function reportEvent(event) {
         return false;
       }
 
-      if (code === 500 && !/暂无匹配订单/.test(msg)) {
-        // 多条相同/差价过大/参数错误：不会自愈，终态
+      if (code === 500) {
+        // 500 均为后端业务拒绝（多条相同/差价过大/参数错误/暂无匹配订单）：
+        // 匹配窗口是支付时间前 30 分钟的历史窗口，重试不会改变结果（线上实测 0 例重试转成功），
+        // 直接标记终态，避免无效重试风暴
         db.updateOrderEvent(event.id, {
           report_status: 4,
           attempt_count: (event.attempt_count || 0) + attempt,
@@ -221,7 +229,7 @@ async function reportEvent(event) {
         return false;
       }
 
-      // 其余业务码（暂无匹配订单/100033 锁/100047 日结等）按瞬时失败进入重试
+      // 其余业务码（100033 锁/100047 日结/401 等）按瞬时失败进入重试
       throw new Error(`业务失败 code=${code} msg=${msg}`);
     } catch (e) {
       const msg = e.response

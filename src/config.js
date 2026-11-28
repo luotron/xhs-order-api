@@ -7,7 +7,7 @@ module.exports = {
   authorizeUrl: process.env.XHS_AUTHORIZE_URL || 'https://ark.xiaohongshu.com/ark/authorization',
   version: '2.0',
   // 本服务版本号（日志/health 标识用）
-  appVersion: process.env.APP_VERSION || '1.0',
+  appVersion: process.env.APP_VERSION || '1.1',
   tokenRefreshAheadMs: Number(process.env.TOKEN_REFRESH_AHEAD_MS || 600000),
   refreshSweepIntervalMs: Number(process.env.REFRESH_SWEEP_INTERVAL_MS || 300000),
   // ---------- 成功订单监听与上报 ----------
